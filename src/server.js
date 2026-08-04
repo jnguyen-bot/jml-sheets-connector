@@ -1,0 +1,210 @@
+require('dotenv').config();
+const { McpServer } = require('@modelcontextprotocol/sdk/server/mcp.js');
+const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/server/streamableHttp.js');
+const { createMcpExpressApp } = require('@modelcontextprotocol/sdk/server/express.js');
+const z = require('zod');
+const { getSheetsClient, assertSpreadsheetAllowed } = require('./sheets.js');
+
+function textResult(text) {
+  return { content: [{ type: 'text', text }] };
+}
+
+function errorResult(err) {
+  return { content: [{ type: 'text', text: `Error: ${err.message}` }], isError: true };
+}
+
+function buildServer() {
+  const server = new McpServer({ name: 'jml-sheets-connector', version: '1.0.0' });
+
+  server.registerTool(
+    'append_row',
+    {
+      description:
+        'Append a new row of values to the bottom of a sheet tab. Use this to log a new expense/transaction.',
+      inputSchema: {
+        spreadsheetId: z.string().describe('The Google Sheets spreadsheet ID'),
+        sheetName: z.string().describe('The tab/sheet name to append to, e.g. "69 Mons"'),
+        values: z.array(z.union([z.string(), z.number()])).describe(
+          'The row values in column order, e.g. ["12 Jan 2026", "Vendor Name", -3927.00, "Notes"]'
+        ),
+      },
+    },
+    async ({ spreadsheetId, sheetName, values }) => {
+      try {
+        assertSpreadsheetAllowed(spreadsheetId);
+        const sheets = getSheetsClient();
+        const res = await sheets.spreadsheets.values.append({
+          spreadsheetId,
+          range: `${sheetName}!A1`,
+          valueInputOption: 'USER_ENTERED',
+          insertDataOption: 'INSERT_ROWS',
+          requestBody: { values: [values] },
+        });
+        return textResult(
+          `Appended row to "${sheetName}" at ${res.data.updates.updatedRange}.`
+        );
+      } catch (err) {
+        return errorResult(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    'update_cell',
+    {
+      description: 'Update a single cell (or range) in a sheet tab to a new value.',
+      inputSchema: {
+        spreadsheetId: z.string().describe('The Google Sheets spreadsheet ID'),
+        sheetName: z.string().describe('The tab/sheet name, e.g. "69 Mons"'),
+        cell: z.string().describe('The cell or range in A1 notation, e.g. "D5" or "D5:D7"'),
+        values: z.array(z.array(z.union([z.string(), z.number()]))).describe(
+          '2D array of values matching the target range shape, e.g. [["Paid"]] for a single cell'
+        ),
+      },
+    },
+    async ({ spreadsheetId, sheetName, cell, values }) => {
+      try {
+        assertSpreadsheetAllowed(spreadsheetId);
+        const sheets = getSheetsClient();
+        await sheets.spreadsheets.values.update({
+          spreadsheetId,
+          range: `${sheetName}!${cell}`,
+          valueInputOption: 'USER_ENTERED',
+          requestBody: { values },
+        });
+        return textResult(`Updated ${sheetName}!${cell}.`);
+      } catch (err) {
+        return errorResult(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    'clear_range',
+    {
+      description: 'Clear the contents of a cell or range in a sheet tab (does not delete formatting).',
+      inputSchema: {
+        spreadsheetId: z.string().describe('The Google Sheets spreadsheet ID'),
+        sheetName: z.string().describe('The tab/sheet name, e.g. "69 Mons"'),
+        range: z.string().describe('The cell or range in A1 notation, e.g. "D5" or "D5:D7"'),
+      },
+    },
+    async ({ spreadsheetId, sheetName, range }) => {
+      try {
+        assertSpreadsheetAllowed(spreadsheetId);
+        const sheets = getSheetsClient();
+        await sheets.spreadsheets.values.clear({
+          spreadsheetId,
+          range: `${sheetName}!${range}`,
+        });
+        return textResult(`Cleared ${sheetName}!${range}.`);
+      } catch (err) {
+        return errorResult(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    'read_range',
+    {
+      description: 'Read values from a cell or range in a sheet tab.',
+      inputSchema: {
+        spreadsheetId: z.string().describe('The Google Sheets spreadsheet ID'),
+        sheetName: z.string().describe('The tab/sheet name, e.g. "69 Mons"'),
+        range: z.string().describe('The cell or range in A1 notation, e.g. "A1:D20"'),
+      },
+    },
+    async ({ spreadsheetId, sheetName, range }) => {
+      try {
+        assertSpreadsheetAllowed(spreadsheetId);
+        const sheets = getSheetsClient();
+        const res = await sheets.spreadsheets.values.get({
+          spreadsheetId,
+          range: `${sheetName}!${range}`,
+        });
+        return textResult(JSON.stringify(res.data.values || []));
+      } catch (err) {
+        return errorResult(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    'list_sheet_tabs',
+    {
+      description: 'List the tab/sheet names that exist in a spreadsheet.',
+      inputSchema: {
+        spreadsheetId: z.string().describe('The Google Sheets spreadsheet ID'),
+      },
+    },
+    async ({ spreadsheetId }) => {
+      try {
+        assertSpreadsheetAllowed(spreadsheetId);
+        const sheets = getSheetsClient();
+        const res = await sheets.spreadsheets.get({ spreadsheetId });
+        const names = (res.data.sheets || []).map((s) => s.properties.title);
+        return textResult(JSON.stringify(names));
+      } catch (err) {
+        return errorResult(err);
+      }
+    }
+  );
+
+  return server;
+}
+
+function requireAuth(req, res, next) {
+  const expected = process.env.MCP_AUTH_TOKEN;
+  if (!expected) {
+    res.status(500).json({ error: 'Server misconfigured: MCP_AUTH_TOKEN not set.' });
+    return;
+  }
+  const header = req.get('authorization') || '';
+  const token = header.startsWith('Bearer ') ? header.slice(7) : '';
+  if (token !== expected) {
+    res.status(401).json({ error: 'Unauthorized' });
+    return;
+  }
+  next();
+}
+
+const app = createMcpExpressApp();
+
+app.post('/mcp/v1', requireAuth, async (req, res) => {
+  const server = buildServer();
+  try {
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+    await server.connect(transport);
+    await transport.handleRequest(req, res, req.body);
+    res.on('close', () => {
+      transport.close();
+      server.close();
+    });
+  } catch (err) {
+    console.error('Error handling MCP request:', err);
+    if (!res.headersSent) {
+      res.status(500).json({
+        jsonrpc: '2.0',
+        error: { code: -32603, message: 'Internal server error' },
+        id: null,
+      });
+    }
+  }
+});
+
+app.get('/mcp/v1', (req, res) => {
+  res.status(405).json({
+    jsonrpc: '2.0',
+    error: { code: -32000, message: 'Method not allowed.' },
+    id: null,
+  });
+});
+
+app.get('/health', (req, res) => {
+  res.status(200).json({ status: 'ok' });
+});
+
+const PORT = process.env.PORT || 3000;
+app.listen(PORT, () => {
+  console.log(`jml-sheets-connector listening on port ${PORT}`);
+});
