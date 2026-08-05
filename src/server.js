@@ -168,7 +168,11 @@ function requireAuth(req, res, next) {
   next();
 }
 
-const app = createMcpExpressApp();
+const allowedHosts = ['localhost', '127.0.0.1'];
+if (process.env.RENDER_EXTERNAL_HOSTNAME) allowedHosts.push(process.env.RENDER_EXTERNAL_HOSTNAME);
+if (process.env.EXTRA_ALLOWED_HOST) allowedHosts.push(process.env.EXTRA_ALLOWED_HOST);
+
+const app = createMcpExpressApp({ host: '0.0.0.0', allowedHosts });
 
 app.post('/mcp/v1', requireAuth, async (req, res) => {
   const server = buildServer();
