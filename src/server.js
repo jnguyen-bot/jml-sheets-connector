@@ -113,15 +113,20 @@ function buildServer() {
         spreadsheetId: z.string().describe('The Google Sheets spreadsheet ID'),
         sheetName: z.string().describe('The tab/sheet name, e.g. "69 Mons"'),
         range: z.string().describe('The cell or range in A1 notation, e.g. "A1:D20"'),
+        renderOption: z
+          .enum(['FORMATTED_VALUE', 'UNFORMATTED_VALUE', 'FORMULA'])
+          .optional()
+          .describe('How to render cell contents. Use FORMULA to see raw formulas instead of computed values.'),
       },
     },
-    async ({ spreadsheetId, sheetName, range }) => {
+    async ({ spreadsheetId, sheetName, range, renderOption }) => {
       try {
         assertSpreadsheetAllowed(spreadsheetId);
         const sheets = getSheetsClient();
         const res = await sheets.spreadsheets.values.get({
           spreadsheetId,
           range: `${sheetName}!${range}`,
+          valueRenderOption: renderOption || 'FORMATTED_VALUE',
         });
         return textResult(JSON.stringify(res.data.values || []));
       } catch (err) {
