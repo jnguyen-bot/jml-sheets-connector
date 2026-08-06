@@ -4,7 +4,7 @@ const { McpServer } = require('@modelcontextprotocol/sdk/server/mcp.js');
 const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/server/streamableHttp.js');
 const { createMcpExpressApp } = require('@modelcontextprotocol/sdk/server/express.js');
 const z = require('zod');
-const { getSheetsClient, assertSpreadsheetAllowed } = require('./sheets.js');
+const { getSheetsClient, assertSpreadsheetAllowed, findNextDataRow } = require('./sheets.js');
 
 function textResult(text) {
   return { content: [{ type: 'text', text }] };
@@ -36,12 +36,16 @@ function buildServer() {
     'append_row',
     {
       description:
-        'Append a new row of values to the bottom of a sheet tab. Use this to log a new expense/transaction.',
+        'Append a new expense/transaction row to a project tab. The sheet has these 8 columns in order: ' +
+        'Date, Vendor, Description, Invoice/Ref #, Amount (AUD), Notes / Source, Include in Total? (must be "Y" or "N" - do not leave blank), Comments. ' +
+        'Always provide all 8 values in this exact order, using "" for any that do not apply. ' +
+        'The row is placed directly below the last existing data row (found by locating the "Date" header and scanning down column A) - it never uses spreadsheet auto-append, which has previously landed rows in the wrong place on this sheet.',
       inputSchema: {
         spreadsheetId: spreadsheetIdSchema,
-        sheetName: z.string().describe('The tab/sheet name to append to, e.g. "69 Mons"'),
-        values: z.array(z.union([z.string(), z.number()])).describe(
-          'The row values in column order, e.g. ["12 Jan 2026", "Vendor Name", -3927.00, "Notes"]'
+        sheetName: z.string().describe('The tab/sheet name to append to, e.g. "69 Mons St"'),
+        values: z.array(z.union([z.string(), z.number()])).length(8).describe(
+          'Exactly 8 values in column order: [Date, Vendor, Description, "Invoice/Ref #", Amount, Notes, "Include in Total? (Y/N)", Comments]. ' +
+          'Example: ["12/01/2026", "Vendor Name", "Cash payment for X", "", 3927.00, "Reported by Jimmy via chat", "Y", ""]'
         ),
       },
     },
@@ -50,16 +54,16 @@ function buildServer() {
         const spreadsheetId = resolveSpreadsheetId(spreadsheetIdArg);
         assertSpreadsheetAllowed(spreadsheetId);
         const sheets = getSheetsClient();
-        const res = await sheets.spreadsheets.values.append({
+        const nextRow = await findNextDataRow(sheets, spreadsheetId, sheetName);
+        const lastCol = String.fromCharCode('A'.charCodeAt(0) + values.length - 1);
+        const range = `${sheetName}!A${nextRow}:${lastCol}${nextRow}`;
+        await sheets.spreadsheets.values.update({
           spreadsheetId,
-          range: `${sheetName}!A1`,
+          range,
           valueInputOption: 'USER_ENTERED',
-          insertDataOption: 'INSERT_ROWS',
           requestBody: { values: [values] },
         });
-        return textResult(
-          `Appended row to "${sheetName}" at ${res.data.updates.updatedRange}.`
-        );
+        return textResult(`Appended row to "${sheetName}" at ${range}.`);
       } catch (err) {
         return errorResult(err);
       }

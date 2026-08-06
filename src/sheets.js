@@ -36,4 +36,28 @@ function assertSpreadsheetAllowed(spreadsheetId) {
   }
 }
 
-module.exports = { getSheetsClient, assertSpreadsheetAllowed };
+async function findNextDataRow(sheets, spreadsheetId, sheetName) {
+  const res = await sheets.spreadsheets.values.get({
+    spreadsheetId,
+    range: `${sheetName}!A1:A1000`,
+  });
+  const values = res.data.values || [];
+
+  const headerIndex = values.findIndex((row) => (row[0] || '').toString().trim() === 'Date');
+  if (headerIndex === -1) {
+    throw new Error(
+      `Could not find a "Date" header in column A of "${sheetName}" - refusing to guess where to append, to avoid landing in the wrong place.`
+    );
+  }
+
+  let lastDataIndex = headerIndex;
+  for (let i = headerIndex + 1; i < values.length; i++) {
+    const cell = (values[i][0] || '').toString().trim();
+    if (cell === '') break;
+    lastDataIndex = i;
+  }
+
+  return lastDataIndex + 2; // 0-indexed -> 1-indexed, then +1 for the next empty row
+}
+
+module.exports = { getSheetsClient, assertSpreadsheetAllowed, findNextDataRow };
