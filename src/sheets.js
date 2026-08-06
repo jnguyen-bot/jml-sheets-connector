@@ -36,6 +36,30 @@ function assertSpreadsheetAllowed(spreadsheetId) {
   }
 }
 
+async function getSheetMeta(sheets, spreadsheetId, sheetName) {
+  const res = await sheets.spreadsheets.get({
+    spreadsheetId,
+    fields: 'sheets(properties(sheetId,title),merges)',
+  });
+  const sheet = res.data.sheets.find((s) => s.properties.title === sheetName);
+  if (!sheet) {
+    throw new Error(`Sheet tab "${sheetName}" not found.`);
+  }
+  return { sheetId: sheet.properties.sheetId, merges: sheet.merges || [] };
+}
+
+// A candidate row is unsafe to write multi-column data into if it falls inside
+// a merge that spans more than one column - only the merge's anchor cell can
+// hold a value, so any other column silently loses whatever is written to it.
+function rowHasMultiColumnMerge(merges, rowIndex0) {
+  return merges.some(
+    (m) =>
+      rowIndex0 >= m.startRowIndex &&
+      rowIndex0 < m.endRowIndex &&
+      m.endColumnIndex - m.startColumnIndex > 1
+  );
+}
+
 async function findNextDataRow(sheets, spreadsheetId, sheetName) {
   const res = await sheets.spreadsheets.values.get({
     spreadsheetId,
@@ -57,7 +81,37 @@ async function findNextDataRow(sheets, spreadsheetId, sheetName) {
     lastDataIndex = i;
   }
 
-  return lastDataIndex + 2; // 0-indexed -> 1-indexed, then +1 for the next empty row
+  const candidateRow1Indexed = lastDataIndex + 2; // 0-indexed -> 1-indexed, then +1 for the next empty row
+  const candidateRowIndex0 = candidateRow1Indexed - 1;
+
+  const { sheetId, merges } = await getSheetMeta(sheets, spreadsheetId, sheetName);
+  if (!rowHasMultiColumnMerge(merges, candidateRowIndex0)) {
+    return candidateRow1Indexed;
+  }
+
+  // The next slot lands inside a merged block (e.g. formatting left over from a
+  // notes section) - insert a genuine new, unmerged row there instead of writing
+  // into cells that can't actually hold independent values.
+  await sheets.spreadsheets.batchUpdate({
+    spreadsheetId,
+    requestBody: {
+      requests: [
+        {
+          insertDimension: {
+            range: {
+              sheetId,
+              dimension: 'ROWS',
+              startIndex: candidateRowIndex0,
+              endIndex: candidateRowIndex0 + 1,
+            },
+            inheritFromBefore: false,
+          },
+        },
+      ],
+    },
+  });
+
+  return candidateRow1Indexed;
 }
 
 module.exports = { getSheetsClient, assertSpreadsheetAllowed, findNextDataRow };
