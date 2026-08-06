@@ -14,6 +14,21 @@ function errorResult(err) {
   return { content: [{ type: 'text', text: `Error: ${err.message}` }], isError: true };
 }
 
+function resolveSpreadsheetId(spreadsheetId) {
+  const resolved = spreadsheetId || process.env.DEFAULT_SPREADSHEET_ID;
+  if (!resolved) {
+    throw new Error(
+      'No spreadsheetId provided and no DEFAULT_SPREADSHEET_ID configured on the server.'
+    );
+  }
+  return resolved;
+}
+
+const spreadsheetIdSchema = z
+  .string()
+  .optional()
+  .describe('The Google Sheets spreadsheet ID. Omit to use the server\'s default spreadsheet.');
+
 function buildServer() {
   const server = new McpServer({ name: 'jml-sheets-connector', version: '1.0.0' });
 
@@ -23,15 +38,16 @@ function buildServer() {
       description:
         'Append a new row of values to the bottom of a sheet tab. Use this to log a new expense/transaction.',
       inputSchema: {
-        spreadsheetId: z.string().describe('The Google Sheets spreadsheet ID'),
+        spreadsheetId: spreadsheetIdSchema,
         sheetName: z.string().describe('The tab/sheet name to append to, e.g. "69 Mons"'),
         values: z.array(z.union([z.string(), z.number()])).describe(
           'The row values in column order, e.g. ["12 Jan 2026", "Vendor Name", -3927.00, "Notes"]'
         ),
       },
     },
-    async ({ spreadsheetId, sheetName, values }) => {
+    async ({ spreadsheetId: spreadsheetIdArg, sheetName, values }) => {
       try {
+        const spreadsheetId = resolveSpreadsheetId(spreadsheetIdArg);
         assertSpreadsheetAllowed(spreadsheetId);
         const sheets = getSheetsClient();
         const res = await sheets.spreadsheets.values.append({
@@ -55,7 +71,7 @@ function buildServer() {
     {
       description: 'Update a single cell (or range) in a sheet tab to a new value.',
       inputSchema: {
-        spreadsheetId: z.string().describe('The Google Sheets spreadsheet ID'),
+        spreadsheetId: spreadsheetIdSchema,
         sheetName: z.string().describe('The tab/sheet name, e.g. "69 Mons"'),
         cell: z.string().describe('The cell or range in A1 notation, e.g. "D5" or "D5:D7"'),
         values: z.array(z.array(z.union([z.string(), z.number()]))).describe(
@@ -63,8 +79,9 @@ function buildServer() {
         ),
       },
     },
-    async ({ spreadsheetId, sheetName, cell, values }) => {
+    async ({ spreadsheetId: spreadsheetIdArg, sheetName, cell, values }) => {
       try {
+        const spreadsheetId = resolveSpreadsheetId(spreadsheetIdArg);
         assertSpreadsheetAllowed(spreadsheetId);
         const sheets = getSheetsClient();
         await sheets.spreadsheets.values.update({
@@ -85,13 +102,14 @@ function buildServer() {
     {
       description: 'Clear the contents of a cell or range in a sheet tab (does not delete formatting).',
       inputSchema: {
-        spreadsheetId: z.string().describe('The Google Sheets spreadsheet ID'),
+        spreadsheetId: spreadsheetIdSchema,
         sheetName: z.string().describe('The tab/sheet name, e.g. "69 Mons"'),
         range: z.string().describe('The cell or range in A1 notation, e.g. "D5" or "D5:D7"'),
       },
     },
-    async ({ spreadsheetId, sheetName, range }) => {
+    async ({ spreadsheetId: spreadsheetIdArg, sheetName, range }) => {
       try {
+        const spreadsheetId = resolveSpreadsheetId(spreadsheetIdArg);
         assertSpreadsheetAllowed(spreadsheetId);
         const sheets = getSheetsClient();
         await sheets.spreadsheets.values.clear({
@@ -110,7 +128,7 @@ function buildServer() {
     {
       description: 'Read values from a cell or range in a sheet tab.',
       inputSchema: {
-        spreadsheetId: z.string().describe('The Google Sheets spreadsheet ID'),
+        spreadsheetId: spreadsheetIdSchema,
         sheetName: z.string().describe('The tab/sheet name, e.g. "69 Mons"'),
         range: z.string().describe('The cell or range in A1 notation, e.g. "A1:D20"'),
         renderOption: z
@@ -119,8 +137,9 @@ function buildServer() {
           .describe('How to render cell contents. Use FORMULA to see raw formulas instead of computed values.'),
       },
     },
-    async ({ spreadsheetId, sheetName, range, renderOption }) => {
+    async ({ spreadsheetId: spreadsheetIdArg, sheetName, range, renderOption }) => {
       try {
+        const spreadsheetId = resolveSpreadsheetId(spreadsheetIdArg);
         assertSpreadsheetAllowed(spreadsheetId);
         const sheets = getSheetsClient();
         const res = await sheets.spreadsheets.values.get({
@@ -140,11 +159,12 @@ function buildServer() {
     {
       description: 'List the tab/sheet names that exist in a spreadsheet.',
       inputSchema: {
-        spreadsheetId: z.string().describe('The Google Sheets spreadsheet ID'),
+        spreadsheetId: spreadsheetIdSchema,
       },
     },
-    async ({ spreadsheetId }) => {
+    async ({ spreadsheetId: spreadsheetIdArg }) => {
       try {
+        const spreadsheetId = resolveSpreadsheetId(spreadsheetIdArg);
         assertSpreadsheetAllowed(spreadsheetId);
         const sheets = getSheetsClient();
         const res = await sheets.spreadsheets.get({ spreadsheetId });
