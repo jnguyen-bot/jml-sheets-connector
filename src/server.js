@@ -1,4 +1,5 @@
 require('dotenv').config();
+const crypto = require('crypto');
 const { McpServer } = require('@modelcontextprotocol/sdk/server/mcp.js');
 const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/server/streamableHttp.js');
 const { createMcpExpressApp } = require('@modelcontextprotocol/sdk/server/express.js');
@@ -159,9 +160,12 @@ function requireAuth(req, res, next) {
     res.status(500).json({ error: 'Server misconfigured: MCP_AUTH_TOKEN not set.' });
     return;
   }
-  const header = req.get('authorization') || '';
-  const token = header.startsWith('Bearer ') ? header.slice(7) : '';
-  if (token !== expected) {
+  const provided = req.params.token || '';
+  const expectedBuf = Buffer.from(expected);
+  const providedBuf = Buffer.from(provided);
+  const match =
+    expectedBuf.length === providedBuf.length && crypto.timingSafeEqual(expectedBuf, providedBuf);
+  if (!match) {
     res.status(401).json({ error: 'Unauthorized' });
     return;
   }
@@ -174,7 +178,7 @@ if (process.env.EXTRA_ALLOWED_HOST) allowedHosts.push(process.env.EXTRA_ALLOWED_
 
 const app = createMcpExpressApp({ host: '0.0.0.0', allowedHosts });
 
-app.post('/mcp/v1', requireAuth, async (req, res) => {
+app.post('/mcp/:token/v1', requireAuth, async (req, res) => {
   const server = buildServer();
   try {
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
@@ -196,7 +200,7 @@ app.post('/mcp/v1', requireAuth, async (req, res) => {
   }
 });
 
-app.get('/mcp/v1', (req, res) => {
+app.get('/mcp/:token/v1', (req, res) => {
   res.status(405).json({
     jsonrpc: '2.0',
     error: { code: -32000, message: 'Method not allowed.' },
