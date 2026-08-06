@@ -85,18 +85,15 @@ async function findNextDataRow(sheets, spreadsheetId, sheetName) {
   const candidateRowIndex0 = candidateRow1Indexed - 1;
 
   const { sheetId, merges } = await getSheetMeta(sheets, spreadsheetId, sheetName);
-  const isMerged = rowHasMultiColumnMerge(merges, candidateRowIndex0);
-  console.log(
-    `[findNextDataRow] candidateRow1Indexed=${candidateRow1Indexed} candidateRowIndex0=${candidateRowIndex0} sheetId=${sheetId} mergeCount=${merges.length} isMerged=${isMerged}`
-  );
-  if (!isMerged) {
+  if (!rowHasMultiColumnMerge(merges, candidateRowIndex0)) {
     return candidateRow1Indexed;
   }
 
   // The next slot lands inside a merged block (e.g. formatting left over from a
   // notes section) - insert a genuine new, unmerged row there instead of writing
   // into cells that can't actually hold independent values.
-  const batchRes = await sheets.spreadsheets.batchUpdate({
+  console.log(`[findNextDataRow] row ${candidateRow1Indexed} on "${sheetName}" is merged - inserting a clean row`);
+  await sheets.spreadsheets.batchUpdate({
     spreadsheetId,
     requestBody: {
       requests: [
@@ -114,7 +111,6 @@ async function findNextDataRow(sheets, spreadsheetId, sheetName) {
       ],
     },
   });
-  console.log(`[findNextDataRow] batchUpdate status=${batchRes.status}`);
 
   return candidateRow1Indexed;
 }
