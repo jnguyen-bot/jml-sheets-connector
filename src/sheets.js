@@ -60,10 +60,14 @@ function rowHasMultiColumnMerge(merges, rowIndex0) {
   );
 }
 
+function rowIsBlank(row) {
+  return !row || row.every((cell) => (cell || '').toString().trim() === '');
+}
+
 async function findNextDataRow(sheets, spreadsheetId, sheetName) {
   const res = await sheets.spreadsheets.values.get({
     spreadsheetId,
-    range: `${sheetName}!A1:A1000`,
+    range: `${sheetName}!A1:H1000`,
   });
   const values = res.data.values || [];
 
@@ -74,10 +78,13 @@ async function findNextDataRow(sheets, spreadsheetId, sheetName) {
     );
   }
 
+  // A row only counts as "the end of the data" if EVERY column is blank -
+  // summary rows (e.g. a TOTAL row with a label in column D and a formula in
+  // column E) have a blank column A but real content elsewhere, and must not
+  // be treated as free space.
   let lastDataIndex = headerIndex;
   for (let i = headerIndex + 1; i < values.length; i++) {
-    const cell = (values[i][0] || '').toString().trim();
-    if (cell === '') break;
+    if (rowIsBlank(values[i])) break;
     lastDataIndex = i;
   }
 
