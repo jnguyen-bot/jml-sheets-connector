@@ -14,6 +14,55 @@ function errorResult(err) {
   return { content: [{ type: 'text', text: `Error: ${err.message}` }], isError: true };
 }
 
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function normalizeCell(v) {
+  // Google Sheets read-back turns numbers into formatted currency/plain strings,
+  // and empty cells come back as "" or missing entirely - normalize both sides
+  // loosely so a correct write isn't flagged as a mismatch over formatting.
+  if (v === undefined || v === null) return '';
+  return v.toString().trim().replace(/[$,]/g, '').toLowerCase();
+}
+
+function gridMatches(expected, actual) {
+  for (let r = 0; r < expected.length; r++) {
+    const expectedRow = expected[r] || [];
+    const actualRow = actual[r] || [];
+    for (let c = 0; c < expectedRow.length; c++) {
+      if (normalizeCell(expectedRow[c]) !== normalizeCell(actualRow[c])) return false;
+    }
+  }
+  return true;
+}
+
+// Writes a 2D range and re-reads it back to confirm every cell actually
+// persisted - Google Sheets has occasionally reported success on a write whose
+// cells didn't all stick (seen repeatedly on this sheet with rapid consecutive
+// writes). Retries once on mismatch before surfacing a hard error, so callers
+// never get a false "success" for a partially-dropped write.
+async function writeVerified(sheets, spreadsheetId, range, values) {
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    await sheets.spreadsheets.values.update({
+      spreadsheetId,
+      range,
+      valueInputOption: 'USER_ENTERED',
+      requestBody: { values },
+    });
+    await sleep(1500);
+    const readBack = await sheets.spreadsheets.values.get({ spreadsheetId, range });
+    if (gridMatches(values, readBack.data.values || [])) return;
+    if (attempt === 1) {
+      await sleep(1000);
+    }
+  }
+  throw new Error(
+    `Write to ${range} did not verify after 2 attempts - some cells may not have persisted. ` +
+      `Re-check this range manually before assuming the write succeeded.`
+  );
+}
+
 function resolveSpreadsheetId(spreadsheetId) {
   const resolved = spreadsheetId || process.env.DEFAULT_SPREADSHEET_ID;
   if (!resolved) {
@@ -57,13 +106,8 @@ function buildServer() {
         const nextRow = await findNextDataRow(sheets, spreadsheetId, sheetName);
         const lastCol = String.fromCharCode('A'.charCodeAt(0) + values.length - 1);
         const range = `${sheetName}!A${nextRow}:${lastCol}${nextRow}`;
-        await sheets.spreadsheets.values.update({
-          spreadsheetId,
-          range,
-          valueInputOption: 'USER_ENTERED',
-          requestBody: { values: [values] },
-        });
-        return textResult(`Appended row to "${sheetName}" at ${range}.`);
+        await writeVerified(sheets, spreadsheetId, range, [values]);
+        return textResult(`Appended and verified row to "${sheetName}" at ${range}.`);
       } catch (err) {
         return errorResult(err);
       }
@@ -88,13 +132,9 @@ function buildServer() {
         const spreadsheetId = resolveSpreadsheetId(spreadsheetIdArg);
         assertSpreadsheetAllowed(spreadsheetId);
         const sheets = getSheetsClient();
-        await sheets.spreadsheets.values.update({
-          spreadsheetId,
-          range: `${sheetName}!${cell}`,
-          valueInputOption: 'USER_ENTERED',
-          requestBody: { values },
-        });
-        return textResult(`Updated ${sheetName}!${cell}.`);
+        const range = `${sheetName}!${cell}`;
+        await writeVerified(sheets, spreadsheetId, range, values);
+        return textResult(`Updated and verified ${range}.`);
       } catch (err) {
         return errorResult(err);
       }
